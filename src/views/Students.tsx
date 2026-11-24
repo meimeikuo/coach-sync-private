@@ -6,7 +6,7 @@ import ViewRecordModal from '../components/ViewRecordModal';
 import SigningModal from '../components/SigningModal';
 import CustomTimePicker from '../components/CustomTimePicker';
 import CustomDatePicker from '../components/CustomDatePicker';
-import { getRecordDisplayStatus, getStatusLabel, getStatusColorClass, formatDateWithWeekday, formatDateTimeWithWeekday, getStudentBookingQuota, formatStudentQuotaLabel } from '../utils/recordUtils';
+import { getRecordDisplayStatus, getStatusLabel, getStatusColorClass, formatDateWithWeekday, formatDateTimeWithWeekday, getStudentBookingQuota, formatStudentQuotaLabel, isPendingLesson } from '../utils/recordUtils';
 
 interface StudentsProps {
   students: Student[];
@@ -426,14 +426,29 @@ export default function Students({ students, records, purchaseRecords = [], isAd
                   <>
                     {(() => {
                       const { rawRemaining, pendingLessonsCount } = getStudentBookingQuota(student, records);
+                      const unsignedCount = records.filter(record =>
+                        isPendingLesson(record, student) && getRecordDisplayStatus(record) === 'late_pending'
+                      ).length;
+                      const scheduledCount = pendingLessonsCount - unsignedCount;
                       return (
                         <>
                           <div className={`text-xl font-bold ${rawRemaining <= 0 ? 'text-amber-500' : 'text-cyan-600'}`}>
                             {rawRemaining}
                           </div>
-                          <div className="text-[10px] text-slate-400">
-                            ({pendingLessonsCount}堂已排課)
-                          </div>
+                          {pendingLessonsCount > 0 && (
+                            <div className="mt-0.5 flex flex-wrap justify-end gap-1 text-[10px] font-medium tabular-nums">
+                              {scheduledCount > 0 && (
+                                <span className="whitespace-nowrap rounded bg-blue-50 px-1.5 py-0.5 text-blue-700">
+                                  已排課 {scheduledCount} 堂
+                                </span>
+                              )}
+                              {unsignedCount > 0 && (
+                                <span className="whitespace-nowrap rounded bg-amber-50 px-1.5 py-0.5 text-amber-800">
+                                  未簽課 {unsignedCount} 堂
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </>
                       );
                     })()}
@@ -822,7 +837,7 @@ export default function Students({ students, records, purchaseRecords = [], isAd
                     <label className="block text-sm font-medium text-slate-700">購買堂數</label>
                     <div className="grid grid-cols-2 gap-3">
                       {[
-                        { label: '體驗', classes: 1 },
+                        { label: '體驗/單堂', classes: 1 },
                         { label: '12 堂', classes: 12 },
                         { label: '24 堂', classes: 24 },
                         { label: '36 堂', classes: 36 }
