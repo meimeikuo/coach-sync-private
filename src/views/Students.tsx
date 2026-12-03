@@ -6,7 +6,9 @@ import ViewRecordModal from '../components/ViewRecordModal';
 import SigningModal from '../components/SigningModal';
 import CustomTimePicker from '../components/CustomTimePicker';
 import CustomDatePicker from '../components/CustomDatePicker';
-import { getRecordDisplayStatus, getStatusLabel, getStatusColorClass, formatDateWithWeekday, formatDateTimeWithWeekday, getStudentBookingQuota, formatStudentQuotaLabel, isPendingLesson } from '../utils/recordUtils';
+import { collection, getDocsFromServer, query, where } from 'firebase/firestore';
+import { db } from '../firebase';
+import { getRecordDisplayStatus, getStatusLabel, getStatusColorClass, formatDateWithWeekday, formatDateTimeWithWeekday, getStudentBookingQuota, formatStudentQuotaLabel, isPendingLesson, calculateEndTime, findScheduleConflict } from '../utils/recordUtils';
 
 interface StudentsProps {
   students: Student[];
@@ -15,7 +17,7 @@ interface StudentsProps {
   isAddingStudent?: boolean;
   onAddModalClose?: () => void;
   onAddStudent: (student: Omit<Student, 'id' | 'joinDate'>) => void;
-  onScheduleClass: (record: Omit<ClassRecord, 'id' | 'createdAt' | 'status'>) => void;
+  onScheduleClass: (record: Omit<ClassRecord, 'id' | 'createdAt' | 'status'>) => Promise<void>;
   onRenewClasses: (studentId: string, additionalClasses: number) => void;
   onRenewOnlineClasses: (studentId: string, duration: 'quarter' | 'half' | 'year', startDate: string, endDate: string) => void;
   onDeleteStudent: (studentId: string) => void;
@@ -36,6 +38,9 @@ export default function Students({ students, records, purchaseRecords = [], isAd
     }
   }, [isAddingStudent, onAddModalClose]);
   const [schedulingStudent, setSchedulingStudent] = useState<Student | null>(null);
+  const [scheduleError, setScheduleError] = useState('');
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+  const scheduleInFlight = useRef(false);
   const [renewingStudent, setRenewingStudent] = useState<Student | null>(null);
   const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
   const [signingRecord, setSigningRecord] = useState<ClassRecord | null>(null);
@@ -290,9 +295,10 @@ export default function Students({ students, records, purchaseRecords = [], isAd
     });
   };
 
-  const handleSchedule = (e: React.FormEvent) => {
+  const handleSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!schedulingStudent) return;
+    if (!schedulingStudent || scheduleInFlight.current) return;
+    setScheduleError('');
 
     if (schedulingStudent.courseType !== 'online') {
       const quota = getStudentBookingQuota(schedulingStudent, records);
@@ -302,12 +308,29 @@ export default function Students({ students, records, purchaseRecords = [], isAd
       }
     }
 
-    onScheduleClass({
-      studentName: schedulingStudent.name,
-      date: scheduleData.date,
-      time: scheduleData.time
-    });
-    setSchedulingStudent(null);
+    scheduleInFlight.current = true;
+    setScheduleSaving(true);
+    try {
+      const date = scheduleData.date.replace(/\//g, '-');
+      const time = scheduleData.time;
+      const endTime = calculateEndTime(time);
+      const recordsRef = collection(db, 'records');
+      const existing = await getDocsFromServer(query(recordsRef, where('date', 'in', [date, date.replace(/-/g, '/')])));
+      const conflict = findScheduleConflict(existing.docs.map(record => record.data()), time, endTime);
+      if (conflict) {
+        setScheduleError(conflict);
+        return;
+      }
+
+      await onScheduleClass({ studentId: schedulingStudent.id, studentName: schedulingStudent.name, date, time, endTime });
+      setSchedulingStudent(null);
+    } catch (error) {
+      console.error('Student booking failed:', error);
+      setScheduleError('無法完成預約，請確認網路連線後再試。');
+    } finally {
+      scheduleInFlight.current = false;
+      setScheduleSaving(false);
+    }
   };
 
   const handleRenew = (e: React.FormEvent) => {
@@ -469,6 +492,7 @@ export default function Students({ students, records, purchaseRecords = [], isAd
                   <button 
                     onClick={(e) => {
                       e.stopPropagation();
+                      setScheduleError('');
                       setSchedulingStudent(student);
                     }}
                     className="flex items-center space-x-1 px-3 py-1.5 bg-blue-50 text-blue-600 border border-blue-100 rounded-lg text-xs font-bold active:scale-95 transition-transform hover:bg-blue-100"
@@ -963,7 +987,7 @@ export default function Students({ students, records, purchaseRecords = [], isAd
                   <h2 className="text-xl font-bold text-slate-900">預約課程</h2>
                   <p className="text-sm text-slate-500 mt-1">為 <span className="font-bold text-cyan-600">{formatStudentQuotaLabel(schedulingStudent, records)}</span> 排課</p>
                 </div>
-                <button onClick={() => setSchedulingStudent(null)} className="p-2 bg-slate-100 rounded-full text-slate-500 hover:text-slate-900 transition-colors">
+                <button disabled={scheduleSaving} onClick={() => setSchedulingStudent(null)} className="p-2 bg-slate-100 rounded-full text-slate-500 hover:text-slate-900 transition-colors">
                   <X size={20} />
                 </button>
               </div>
@@ -973,6 +997,11 @@ export default function Students({ students, records, purchaseRecords = [], isAd
                 const isZeroQuota = schedulingStudent?.courseType !== 'online' && schedulingQuota.availableToBook <= 0;
                 return (
                   <form onSubmit={handleSchedule} className="space-y-4 flex-1">
+                    {scheduleError && (
+                      <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-medium text-rose-800">
+                        {scheduleError}
+                      </p>
+                    )}
                     {isZeroQuota && (
                       <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold rounded-xl flex items-center">
                         <span>⚠️ 該學員可排課堂數已為 0 ！</span>
@@ -983,7 +1012,9 @@ export default function Students({ students, records, purchaseRecords = [], isAd
                         <label className="block text-sm font-medium text-slate-700 mb-1">日期</label>
                         <button 
                           type="button"
+                          disabled={scheduleSaving}
                           onClick={() => {
+                            setScheduleError('');
                             setDatePickerTarget('schedule');
                             setShowInlineDatePicker(true);
                           }}
@@ -997,7 +1028,11 @@ export default function Students({ students, records, purchaseRecords = [], isAd
                         <label className="block text-sm font-medium text-slate-700 mb-1">時間</label>
                         <button 
                           type="button"
-                          onClick={() => setShowInlineTimePicker(true)}
+                          disabled={scheduleSaving}
+                          onClick={() => {
+                            setScheduleError('');
+                            setShowInlineTimePicker(true);
+                          }}
                           className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-slate-900 flex items-center justify-between text-left shadow-sm hover:border-cyan-500 transition-colors"
                         >
                           <span className="font-medium text-slate-700">{scheduleData.time}</span>
@@ -1021,9 +1056,10 @@ export default function Students({ students, records, purchaseRecords = [], isAd
                     ) : (
                       <button 
                         type="submit"
-                        className="w-full bg-cyan-500 text-white font-bold rounded-xl py-4 mt-6 active:scale-95 transition-transform shadow-lg shadow-cyan-500/30 hover:bg-cyan-400"
+                        disabled={scheduleSaving}
+                        className="w-full bg-cyan-500 text-white font-bold rounded-xl py-4 mt-6 active:scale-95 transition-transform shadow-lg shadow-cyan-500/30 hover:bg-cyan-400 disabled:opacity-60"
                       >
-                        確認預約
+                        {scheduleSaving ? '確認時段中…' : '確認預約'}
                       </button>
                     )}
                   </form>

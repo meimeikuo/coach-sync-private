@@ -5,7 +5,7 @@ import CustomDatePicker from './CustomDatePicker';
 import CustomTimePicker from './CustomTimePicker';
 import { collection, query, where, getDocs, doc, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase';
-import { getStudentBookingQuota, formatStudentQuotaLabel, isPendingLesson } from '../utils/recordUtils';
+import { getStudentBookingQuota, formatStudentQuotaLabel, isPendingLesson, calculateEndTime, timeToMinutes, findScheduleConflict } from '../utils/recordUtils';
 
 interface QuickBookingModalProps {
   students: Student[];
@@ -45,29 +45,6 @@ const WEEKDAYS = [
   { value: 6, label: '週六' },
   { value: 0, label: '週日' },
 ];
-
-const timeToMinutes = (timeStr?: string): number => {
-  try {
-    if (!timeStr || typeof timeStr !== 'string' || !timeStr.includes(':')) return -1;
-    const [hours, minutes] = timeStr.trim().split(':').map(Number);
-    return (hours * 60) + (isNaN(minutes) ? 0 : minutes);
-  } catch (err) {
-    return -1;
-  }
-};
-
-const calculateEndTime = (startTime: string) => {
-  const [hStr, mStr] = startTime.split(':');
-  const hNum = parseInt(hStr, 10);
-  const mNum = parseInt(mStr, 10);
-  let newH = hNum + 1;
-  let newM = mNum;
-  if (newH > 23) {
-    newH = 23;
-    newM = 59;
-  }
-  return `${newH.toString().padStart(2, '0')}:${newM.toString().padStart(2, '0')}`;
-};
 
 export default function QuickBookingModal({ students, records = [], initialDate, initialTime, onClose, onBook, onOpenRenew }: QuickBookingModalProps) {
   // 篩選過濾：隱藏無堂數且不可約的學員（remainingLessons <= 0 且 availableToBook <= 0）
@@ -281,28 +258,10 @@ export default function QuickBookingModal({ students, records = [], initialDate,
       ]);
       const allDocs = [...snapDash.docs, ...snapSlash.docs];
 
-      let hasConflict = false;
-      let conflictName = '';
-      
-      allDocs.forEach((docSnap) => {
-        const event = docSnap.data();
-        const dbStartStr = event.startTime || event.time;
-        let dbEndStr = event.endTime;
-        let dbStartMin = timeToMinutes(dbStartStr);
-        let dbEndMin = dbEndStr ? timeToMinutes(dbEndStr) : (dbStartMin !== -1 ? dbStartMin + 60 : -1);
+      const conflict = findScheduleConflict(allDocs.map(docSnap => docSnap.data()), time, endTime);
 
-        if (dbStartMin !== -1 && dbEndMin !== -1) {
-          if (newStartMin < dbEndMin && newEndMin > dbStartMin) {
-            hasConflict = true;
-            if (!conflictName) {
-              conflictName = event.studentName || event.title || event.eventName || event.name || '未知';
-            }
-          }
-        }
-      });
-
-      if (hasConflict) {
-        setErrorMsg(`⚠️ 此時段已有【${conflictName}】行程安排！`);
+      if (conflict) {
+        setErrorMsg(conflict);
         setIsSubmitting(false);
         return;
       }

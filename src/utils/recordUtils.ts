@@ -1,4 +1,4 @@
-import { Student, ClassRecord } from '../types';
+import type { Student, ClassRecord } from '../types';
 
 export type RecordDisplayStatus = 'scheduled' | 'completed' | 'late_pending';
 
@@ -109,3 +109,44 @@ export const formatDateTimeWithWeekday = (dateString: string | number) => {
   
   return `${year}-${month}-${day} (${weekday}) ${hours}:${minutes}`;
 };
+
+export const timeToMinutes = (timeStr?: string): number => {
+  try {
+    if (!timeStr || typeof timeStr !== 'string' || !timeStr.includes(':')) return -1;
+    const [hours, minutes] = timeStr.trim().split(':').map(Number);
+    return (hours * 60) + (isNaN(minutes) ? 0 : minutes);
+  } catch (err) {
+    return -1;
+  }
+};
+
+export const calculateEndTime = (startTime: string) => {
+  const [hStr, mStr] = startTime.split(':');
+  const hNum = parseInt(hStr, 10);
+  const mNum = parseInt(mStr, 10);
+  let newH = hNum + 1;
+  let newM = mNum;
+  if (newH > 23) {
+    newH = 23;
+    newM = 59;
+  }
+  return `${newH.toString().padStart(2, '0')}:${newM.toString().padStart(2, '0')}`;
+};
+
+export function findScheduleConflict(
+  events: { startTime?: string; time?: string; endTime?: string; studentName?: string; title?: string; eventName?: string; name?: string }[],
+  time: string,
+  endTime: string
+): string | undefined {
+  const start = timeToMinutes(time);
+  const end = timeToMinutes(endTime);
+  const conflict = events.find(event => {
+    const existingStart = timeToMinutes(event.startTime || event.time);
+    if (existingStart === -1) return false;
+    const existingEnd = event.endTime ? timeToMinutes(event.endTime) : existingStart + 60;
+    return start < existingEnd && end > existingStart;
+  });
+  if (!conflict) return;
+  const name = conflict.studentName || conflict.title || conflict.eventName || conflict.name || '未知';
+  return `⚠️ 此時段已有【${name}】行程安排！`;
+}
