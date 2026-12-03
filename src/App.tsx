@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { collection, onSnapshot, addDoc, updateDoc, doc, query, orderBy, getDoc, getDocFromServer, deleteDoc, writeBatch, where, getDocs, increment } from 'firebase/firestore';
+import { collection, onSnapshot, addDoc, updateDoc, doc, query, orderBy, getDoc, getDocFromServer, deleteDoc, writeBatch, where, getDocsFromServer, getDocs, increment, runTransaction } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import BottomNav from './components/BottomNav';
 import Dashboard from './views/Dashboard';
@@ -10,6 +10,7 @@ import CalendarView from './views/CalendarView';
 import Login from './views/Login';
 import RenewModal from './components/RenewModal';
 import { Student, ClassRecord, TabType, PurchaseRecord } from './types';
+import { isClassCompleted } from './utils/recordUtils';
 
 enum OperationType {
   CREATE = 'create',
@@ -145,14 +146,17 @@ export default function App() {
       const now = new Date();
       const localDate = `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, '0')}-${now.getDate().toString().padStart(2, '0')}`;
       
-      const docRef = await addDoc(collection(db, path), {
+      const initialRemainingClasses = studentData.remainingClasses ?? studentData.totalClasses ?? 0;
+      const docRef = doc(collection(db, path));
+      const purchaseRef = doc(collection(db, 'purchase_records'));
+      const batch = writeBatch(db);
+      batch.set(docRef, {
         ...studentData,
-        remainingClasses: studentData.remainingClasses || studentData.totalClasses || 0,
+        remainingClasses: initialRemainingClasses,
         joinDate: localDate
       });
 
-      // Create initial purchase record
-      await addDoc(collection(db, 'purchase_records'), {
+      batch.set(purchaseRef, {
         studentId: docRef.id,
         studentName: studentData.name,
         purchasedAmount: studentData.totalClasses,
@@ -160,8 +164,9 @@ export default function App() {
         previousTotal: 0,
         type: 'initial',
         createdAt: Date.now(),
-        ...(studentData.courseType === 'online' ? { onlineDuration: studentData.onlineDuration } : {})
+        ...(studentData.courseType === 'online' ? { onlineDuration: studentData.onlineDuration } : { initialRemainingClasses })
       });
+      await batch.commit();
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'students');
     }
@@ -200,31 +205,53 @@ export default function App() {
   const handleSignRecord = async (id: string, coachSig: string, studentSig: string) => {
     try {
       const recordRef = doc(db, 'records', id);
-      const recordSnap = await getDoc(recordRef);
-      
-      if (recordSnap.exists()) {
-        const studentName = recordSnap.data().studentName;
-        
-        // Update record status
-        await updateDoc(recordRef, {
+      const initialSnapshot = await getDocFromServer(recordRef);
+      if (!initialSnapshot.exists()) throw new Error('找不到課程紀錄。');
+      const initialRecord = { ...initialSnapshot.data(), id } as ClassRecord;
+      if (isClassCompleted(initialRecord)) return;
+      if (initialRecord.type === 'custom') throw new Error('自訂行程無法簽課。');
+
+      let studentId = initialRecord.studentId;
+      if (!studentId) {
+        const matches = await getDocsFromServer(query(collection(db, 'students'), where('name', '==', initialRecord.studentName)));
+        if (matches.size !== 1) throw new Error('無法唯一確認此課程的學員。');
+        studentId = matches.docs[0].id;
+      }
+      const studentRef = doc(db, 'students', studentId);
+
+      await runTransaction(db, async transaction => {
+        const recordSnapshot = await transaction.get(recordRef);
+        if (!recordSnapshot.exists()) throw new Error('找不到課程紀錄。');
+        const record = { ...recordSnapshot.data(), id } as ClassRecord;
+        if (isClassCompleted(record)) return;
+
+        const studentSnapshot = await transaction.get(studentRef);
+        if (
+          !studentSnapshot.exists() ||
+          record.type === 'custom' ||
+          (record.studentId ? record.studentId !== studentRef.id : record.studentName !== studentSnapshot.data().name)
+        ) {
+          throw new Error('課程與學員資料已變更，請重新確認。');
+        }
+
+        const student = studentSnapshot.data();
+        if (student.courseType !== 'online') {
+          const remaining = student.remainingClasses ?? student.remainingLessons;
+          if (!Number.isFinite(remaining)) throw new Error('學員剩餘堂數有誤，請先核對。');
+          transaction.update(studentRef, { remainingClasses: remaining - 1 });
+        }
+
+        transaction.update(recordRef, {
+          studentId: studentRef.id,
           status: 'completed',
           coachSignature: coachSig,
           studentSignature: studentSig,
           signedAt: new Date().toISOString()
         });
-
-        // Deduct remaining classes
-        const studentsQuery = query(collection(db, 'students'), where('name', '==', studentName));
-        const studentsSnap = await getDocs(studentsQuery);
-        if (!studentsSnap.empty) {
-          const studentDoc = studentsSnap.docs[0];
-          await updateDoc(studentDoc.ref, {
-            remainingClasses: increment(-1)
-          });
-        }
-      }
+      });
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `records/${id}`);
+      console.error('Signing failed:', error);
+      alert('簽課未完成。請重新開啟課程確認狀態後再試。');
     }
   };
 

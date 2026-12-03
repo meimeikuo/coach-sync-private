@@ -22,6 +22,7 @@ export interface PurchaseRecord {
   studentId: string;
   studentName: string;
   purchasedAmount: number;
+  initialRemainingClasses?: number;
   purchaseDate: string;
   previousTotal: number;
   type: 'initial' | 'renewal';
@@ -31,6 +32,7 @@ export interface PurchaseRecord {
 
 export interface ClassRecord {
   id: string;
+  studentId?: string;
   studentName: string;
   date: string;
   time: string;
