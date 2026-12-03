@@ -616,12 +616,11 @@ export default function Students({ students, records, purchaseRecords = [], isAd
                               </div>
                             ) : (
                               <div className={`px-2 py-1 text-[10px] font-bold rounded-md uppercase tracking-wider border ${purchase.type === 'initial' ? 'bg-indigo-50 text-indigo-600 border-indigo-100' : 'bg-purple-50 text-purple-600 border-purple-100'}`}>
-                                {purchase.type === 'initial' ? `方案 ${purchase.purchasedAmount} 堂` : `+${purchase.purchasedAmount} 堂`}
-                              </div>
-                            )}
-                            {purchase.type === 'initial' && viewingStudent.courseType !== 'online' && purchase.initialRemainingClasses != null && (
-                              <div className="text-xs text-slate-600">
-                                起始剩餘 {purchase.initialRemainingClasses} 堂
+                                {purchase.type === 'renewal'
+                                  ? `+${purchase.purchasedAmount} 堂`
+                                  : purchase.initialRemainingClasses != null
+                                    ? `起始 ${purchase.initialRemainingClasses} 堂`
+                                    : `方案 ${purchase.purchasedAmount} 堂`}
                               </div>
                             )}
                             {purchase.type === 'renewal' && !purchase.onlineDuration && viewingStudent.courseType !== 'online' && (
